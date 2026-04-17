@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>WebGPU Graph Visualization</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.8.5/d3.min.js"></script>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            font-family: Arial, sans-serif;
+            background: #fff;
+        }
+        #container {
+            width: 100vw;
+            height: 100vh;
+            position: relative;
+        }
+        canvas {
+            display: block;
+            cursor: grab;
+        }
+        canvas:active {
+            cursor: grabbing;
+        }
+        #info {
+            position: absolute;
+            top: 10px;
+            left: 10px;
+            background: rgba(0, 0, 0, 0.8);
+            color: #fff;
+            padding: 15px;
+            border-radius: 5px;
+            font-size: 14px;
+            max-width: 300px;
+        }
+        #controls {
+            position: absolute;
+            top: 10px;
+            right: 10px;
+            background: rgba(0, 0, 0, 0.8);
+            color: #fff;
+            padding: 15px;
+            border-radius: 5px;
+        }
+        button {
+            background: #4CAF50;
+            color: white;
+            border: none;
+            padding: 8px 15px;
+            margin: 5px;
+            border-radius: 4px;
+            cursor: pointer;
+        }
+        button:hover {
+            background: #45a049;
+        }
+        .label {
+            position: absolute;
+            color: #fff;
+            font-size: 10px;
+            pointer-events: none;
+            background: rgba(0, 0, 0, 0.7);
+            padding: 2px 5px;
+            border-radius: 3px;
+            white-space: nowrap;
+        }
+    </style>
+</head>
+<body>
+    <div id="container">
+        <canvas id="canvas"></canvas>
+        <div id="info">
+            <strong>Graph Visualization</strong><br>
+            Nodes: 5000 | Edges: 5000<br>
+            <span id="selected">Click a node to see details</span>
+        </div>
+        <div id="controls">
+            <button onclick="resetView()">Reset View</button>
+            <button onclick="toggleLabels()">Toggle Labels</button>
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('canvas');
+        const container = document.getElementById('container');
+        const selectedInfo = document.getElementById('selected');
+        
+        let width = window.innerWidth;
+        let height = window.innerHeight;
+        canvas.width = width;
+        canvas.height = height;
+
+        // Graph data
+        const numNodes = 5000;
+        const numEdges = 5000;
+        
+        const nodes = [];
+        const edges = [];
+        
+        // Generate nodes
+        for (let i = 0; i < numNodes; i++) {
+            nodes.push({
+                id: i,
+                label: `N${i}`,
+                // x: Math.random() * width,
+                // y: Math.random() * height,
+                // vx: 0,
+                // vy: 0,
+                radius: 50
+            });
+        }
+        
+        // Generate edges
+        for (let i = 0; i < numEdges; i++) {
+            const source = Math.floor(Math.random() * numNodes);
+            let target = Math.floor(Math.random() * numNodes);
+            while (target === source) {
+                target = Math.floor(Math.random() * numNodes);
+            }
+            edges.push({
+                id: i,
+                label: `E${i}`,
+                source: nodes[source],
+                target: nodes[target]
+            });
+        }
+
+        // Canvas 2D rendering (fallback since WebGPU has limited browser support)
+        const ctx = canvas.getContext('2d');
+        
+        // Transform state
+        let transform = { x: 0, y: 0, k: 1 };
+        let selectedNode = null;
+        let draggedNode = null;
+        let showLabels = false;
+        
+        // D3 force simulation
+        const simulation = d3.forceSimulation(nodes)
+            .force('charge', d3.forceManyBody().strength(-200))
+            .force('link', d3.forceLink(edges).distance(50).strength(0.1))
+            .force('center', d3.forceCenter(width / 2, height / 2))
+            .force('collision', d3.forceCollide().radius(80))
+            .alphaDecay(0.02);
+        
+        simulation.on('tick', render);
+
+        function render() {
+            ctx.save();
+            ctx.clearRect(0, 0, width, height);
+            
+            ctx.translate(transform.x, transform.y);
+            ctx.scale(transform.k, transform.k);
+            
+            // Draw edges
+            ctx.strokeStyle = 'rgba(0, 0, 0, 0.3)';
+            ctx.lineWidth = 2 / transform.k;
+            edges.forEach(edge => {
+                ctx.beginPath();
+                ctx.moveTo(edge.source.x, edge.source.y);
+                ctx.lineTo(edge.target.x, edge.target.y);
+                ctx.stroke();
+            });
+            
+            // Draw nodes
+            nodes.forEach(node => {
+                ctx.beginPath();
+                ctx.arc(node.x, node.y, node.radius, 0, 2 * Math.PI);
+                
+                if (node === selectedNode) {
+                    ctx.fillStyle = '#ff6b6b';
+                } else if (node === draggedNode) {
+                    ctx.fillStyle = '#4ecdc4';
+                } else {
+                    ctx.fillStyle = '#51cf66';
+                }
+                ctx.fill();
+                
+                // Draw node labels if enabled
+                if (showLabels) {
+                    ctx.fillStyle = '#fff';
+                    ctx.font = `${10 / transform.k}px Arial`;
+                    ctx.fillText(node.label, node.x + 5, node.y - 5);
+                }
+            });
+            
+            ctx.restore();
+        }
+
+        // Mouse interaction
+        let isDragging = false;
+        let isPanning = false;
+        let lastX, lastY;
+
+        function screenToWorld(screenX, screenY) {
+            return {
+                x: (screenX - transform.x) / transform.k,
+                y: (screenY - transform.y) / transform.k
+            };
+        }
+
+        function findNodeAt(worldX, worldY) {
+            for (let i = nodes.length - 1; i >= 0; i--) {
+                const node = nodes[i];
+                const dx = node.x - worldX;
+                const dy = node.y - worldY;
+                const dist = Math.sqrt(dx * dx + dy * dy);
+                if (dist < node.radius + 3) {
+                    return node;
+                }
+            }
+            return null;
+        }
+
+        canvas.addEventListener('mousedown', (e) => {
+            const rect = canvas.getBoundingClientRect();
+            const screenX = e.clientX - rect.left;
+            const screenY = e.clientY - rect.top;
+            const world = screenToWorld(screenX, screenY);
+            
+            const node = findNodeAt(world.x, world.y);
+            
+            if (node) {
+                isDragging = true;
+                draggedNode = node;
+                selectedNode = node;
+                selectedInfo.innerHTML = `<strong>Selected Node:</strong><br>ID: ${node.id}<br>Label: ${node.label}`;
+                simulation.alphaTarget(0.3).restart();
+            } else {
+                isPanning = true;
+                lastX = screenX;
+                lastY = screenY;
+            }
+        });
+
+        canvas.addEventListener('mousemove', (e) => {
+            const rect = canvas.getBoundingClientRect();
+            const screenX = e.clientX - rect.left;
+            const screenY = e.clientY - rect.top;
+            
+            if (isDragging && draggedNode) {
+                const world = screenToWorld(screenX, screenY);
+                draggedNode.fx = world.x;
+                draggedNode.fy = world.y;
+            } else if (isPanning) {
+                const dx = screenX - lastX;
+                const dy = screenY - lastY;
+                transform.x += dx;
+                transform.y += dy;
+                lastX = screenX;
+                lastY = screenY;
+                render();
+            }
+        });
+
+        canvas.addEventListener('mouseup', () => {
+            if (isDragging && draggedNode) {
+                draggedNode.fx = null;
+                draggedNode.fy = null;
+                draggedNode = null;
+                simulation.alphaTarget(0);
+            }
+            isDragging = false;
+            isPanning = false;
+        });
+
+        canvas.addEventListener('click', (e) => {
+            if (!isDragging && !isPanning) {
+                const rect = canvas.getBoundingClientRect();
+                const screenX = e.clientX - rect.left;
+                const screenY = e.clientY - rect.top;
+                const world = screenToWorld(screenX, screenY);
+                
+                const node = findNodeAt(world.x, world.y);
+                if (node) {
+                    selectedNode = node;
+                    selectedInfo.innerHTML = `<strong>Selected Node:</strong><br>ID: ${node.id}<br>Label: ${node.label}`;
+                    render();
+                }
+            }
+        });
+
+        // Zoom with mouse wheel
+        canvas.addEventListener('wheel', (e) => {
+            e.preventDefault();
+            const rect = canvas.getBoundingClientRect();
+            const mouseX = e.clientX - rect.left;
+            const mouseY = e.clientY - rect.top;
+            
+            const zoom = e.deltaY < 0 ? 1.1 : 0.9;
+            const newScale = transform.k * zoom;
+            
+            if (newScale >= 0.1 && newScale <= 10) {
+                const worldBeforeZoom = screenToWorld(mouseX, mouseY);
+                transform.k = newScale;
+                const worldAfterZoom = screenToWorld(mouseX, mouseY);
+                
+                transform.x += (worldAfterZoom.x - worldBeforeZoom.x) * transform.k;
+                transform.y += (worldAfterZoom.y - worldBeforeZoom.y) * transform.k;
+                
+                render();
+            }
+        });
+
+        function resetView() {
+            transform = { x: 0, y: 0, k: 1 };
+            simulation.alpha(1).restart();
+        }
+
+        function toggleLabels() {
+            showLabels = !showLabels;
+            render();
+        }
+
+        window.addEventListener('resize', () => {
+            width = window.innerWidth;
+            height = window.innerHeight;
+            canvas.width = width;
+            canvas.height = height;
+            simulation.force('center', d3.forceCenter(width / 2, height / 2));
+            render();
+        });
+
+        // Initial render
+        render();
+    </script>
+</body>
+</html>
